@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>シフト（プレビュー）</title>
+<style>
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; margin:0; background:#f6f6f6;}
+  header{position:sticky; top:0; background:#fff; padding:12px 14px; border-bottom:1px solid #e5e5e5;}
+  header h1{font-size:16px; margin:0;}
+  .tabs{display:flex; gap:8px; margin-top:10px;}
+  .tab{flex:1; padding:10px; border:1px solid #ddd; border-radius:12px; background:#fff; text-align:center; font-weight:600;}
+  .tab.active{border-color:#000;}
+  .wrap{padding:12px 12px 40px;}
+  .card{background:#fff; border:1px solid #e5e5e5; border-radius:16px; padding:12px; margin:10px 0;}
+  .row{display:flex; align-items:center; justify-content:space-between; gap:10px;}
+  .muted{opacity:.65; font-size:12px;}
+  .week{display:grid; grid-template-columns:repeat(7,1fr); gap:6px; margin-top:10px;}
+  .day{border:1px solid #e5e5e5; border-radius:14px; padding:10px 6px; text-align:center; background:#fff;}
+  .dow{font-size:12px; opacity:.7;}
+  .date{font-size:12px; margin-top:4px;}
+  .state{font-size:22px; margin-top:8px; font-weight:800;}
+  .btns{display:flex; gap:8px; margin-top:10px;}
+  button{flex:1; padding:10px; border-radius:12px; border:1px solid #ddd; background:#fff; font-size:16px;}
+  .pill{display:inline-block; padding:2px 8px; border:1px solid #ddd; border-radius:999px; font-size:12px; margin-left:8px;}
+  select{width:100%; padding:10px; border-radius:12px; border:1px solid #ddd; background:#fff; font-size:16px;}
+  ul{margin:8px 0 0; padding-left:18px;}
+</style>
+</head>
+<body>
+<header>
+  <h1>シフト（プレビュー）</h1>
+  <div class="tabs">
+    <div class="tab active" id="tabStaff">スタッフ</div>
+    <div class="tab" id="tabAdmin">店長</div>
+  </div>
+</header>
+
+<div class="wrap" id="viewStaff"></div>
+<div class="wrap" id="viewAdmin" style="display:none;"></div>
+
+<script>
+const DOW = ["月","火","水","木","金","土","日"];
+const SYMBOL = { ok:"○", maybe:"△", ng:"✖️" };
+const ORDER = ["ok","maybe","ng"];
+
+function pad(n){return String(n).padStart(2,"0");}
+function ymd(d){return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;}
+function startOfWeekMonday(date){
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const day = d.getDay(); // 0 Sun..6 Sat
+  const diff = (day === 0 ? -6 : 1 - day);
+  d.setDate(d.getDate() + diff);
+  d.setHours(0,0,0,0);
+  return d;
+}
+function weekDates(base){
+  const start = startOfWeekMonday(base);
+  return Array.from({length:7}, (_,i)=> new Date(start.getFullYear(), start.getMonth(), start.getDate()+i));
+}
+
+// --- デモ用：スタッフ20人の状態（本番はDBへ） ---
+const staff = Array.from({length:20}, (_,i)=>({ id:`u${i+1}`, name:`スタッフ${i+1}` }));
+let store = JSON.parse(localStorage.getItem("shift_preview_store") || "null");
+if(!store){
+  store = { // date -> uid -> status
+    availability: {}
+  };
+  // 初期をランダムで少し入れる（デモ見た目用）
+  const dates = weekDates(new Date()).map(ymd);
+  for(const date of dates){
+    store.availability[date] = {};
+    for(const s of staff){
+      const r = Math.random();
+      store.availability[date][s.id] = r<0.55 ? "ok" : (r<0.8 ? "maybe" : "ng");
+    }
+  }
+  localStorage.setItem("shift_preview_store", JSON.stringify(store));
+}
+function save(){ localStorage.setItem("shift_preview_store", JSON.stringify(store)); }
+
+const me = staff[0]; // プレビューでは「スタッフ1」が自分
+
+function cycleStatus(cur){
+  const idx = ORDER.indexOf(cur);
+  return ORDER[(idx+1)%ORDER.length];
+}
+
+function renderStaff(){
+  const root = document.getElementById("viewStaff");
+  const dates = weekDates(new Date());
+  root.innerHTML = `
+    <div class="card">
+      <div class="row">
+        <div>
+          <div style="font-weight:800;">${me.name}（自分）</div>
+          <div class="muted">各日をタップするか、下のボタンで○△✖️を切り替え</div>
+        </div>
+        <span class="pill">週表示</span>
+      </div>
+      <div class="week" id="weekStaff"></div>
+    </div>
+    <div class="card">
+      <div style="font-weight:800;">操作</div>
+      <div class="muted">選んだ日に対して ○→△→✖️→○… と切替</div>
+      <div style="margin-top:10px;">
+        <select id="pickDate"></select>
+      </div>
+      <div class="btns">
+        <button id="btnCycle">○△✖️ 切替</button>
+      </div>
+    </div>
+  `;
+
+  const weekEl = document.getElementById("weekStaff");
+  const pick = document.getElementById("pickDate");
+  pick.innerHTML = dates.map((d,i)=> `<option value="${ymd(d)}">${DOW[i]} ${d.getMonth()+1}/${d.getDate()}</option>`).join("");
+
+  function drawWeek(){
+    weekEl.innerHTML = dates.map((d,i)=>{
+      const key = ymd(d);
+      const st = store.availability[key]?.[me.id] ?? "maybe";
+      return `
+        <div class="day" data-date="${key}">
+          <div class="dow">${DOW[i]}</div>
+          <div class="date">${d.getMonth()+1}/${d.getDate()}</div>
+          <div class="state">${SYMBOL[st]}</div>
+        </div>
+      `;
+    }).join("");
+    weekEl.querySelectorAll(".day").forEach(el=>{
+      el.onclick = ()=>{
+        const key = el.dataset.date;
+        const cur = store.availability[key][me.id];
+        store.availability[key][me.id] = cycleStatus(cur);
+        save();
+        drawWeek();
+      };
+    });
+  }
+
+  document.getElementById("btnCycle").onclick = ()=>{
+    const key = pick.value;
+    store.availability[key][me.id] = cycleStatus(store.availability[key][me.id]);
+    save();
+    drawWeek();
+  };
+
+  drawWeek();
+}
+
+function countsForDate(dateKey){
+  const map = store.availability[dateKey] || {};
+  let ok=0, maybe=0, ng=0;
+  for(const uid in map){
+    if(map[uid]==="ok") ok++;
+    else if(map[uid]==="maybe") maybe++;
+    else ng++;
+  }
+  return {ok, maybe, ng};
+}
+
+function namesByStatus(dateKey){
+  const map = store.availability[dateKey] || {};
+  const buckets = {ok:[], maybe:[], ng:[]};
+  for(const s of staff){
+    const st = map[s.id] || "maybe";
+    buckets[st].push(s.name);
+  }
+  return buckets;
+}
+
+function renderAdmin(){
+  const root = document.getElementById("viewAdmin");
+  const dates = weekDates(new Date());
+  const options = dates.map((d,i)=> `<option value="${ymd(d)}">${DOW[i]} ${d.getMonth()+1}/${d.getDate()}</option>`).join("");
+  root.innerHTML = `
+    <div class="card">
+      <div class="row">
+        <div>
+          <div style="font-weight:800;">店長ビュー（プレビュー）</div>
+          <div class="muted">日付を選ぶと、その日の○△✖️人数と一覧が見える</div>
+        </div>
+        <span class="pill">iPhone最適</span>
+      </div>
+      <div style="margin-top:10px;">
+        <select id="adminDate">${options}</select>
+      </div>
+      <div id="adminPanel" style="margin-top:10px;"></div>
+    </div>
+  `;
+
+  const sel = document.getElementById("adminDate");
+  const panel = document.getElementById("adminPanel");
+
+  function draw(){
+    const key = sel.value;
+    const c = countsForDate(key);
+    const b = namesByStatus(key);
+    panel.innerHTML = `
+      <div class="card" style="margin:0;">
+        <div class="row">
+          <div style="font-weight:800;">集計</div>
+          <div class="muted">${key}</div>
+        </div>
+        <div style="margin-top:8px; font-size:18px; font-weight:800;">
+          ○ ${c.ok}人　△ ${c.maybe}人　✖️ ${c.ng}人
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="font-weight:800;">○ 出勤できる（${c.ok}人）</div>
+        <ul>${b.ok.map(n=>`<li>${n}</li>`).join("")}</ul>
+      </div>
+
+      <div class="card">
+        <div style="font-weight:800;">△ 未定（${c.maybe}人）</div>
+        <ul>${b.maybe.map(n=>`<li>${n}</li>`).join("")}</ul>
+      </div>
+
+      <div class="card">
+        <div style="font-weight:800;">✖️ 出勤できない（${c.ng}人）</div>
+        <ul>${b.ng.map(n=>`<li>${n}</li>`).join("")}</ul>
+      </div>
+    `;
+  }
+
+  sel.onchange = draw;
+  draw();
+}
+
+document.getElementById("tabStaff").onclick = ()=>{
+  document.getElementById("tabStaff").classList.add("active");
+  document.getElementById("tabAdmin").classList.remove("active");
+  document.getElementById("viewStaff").style.display = "";
+  document.getElementById("viewAdmin").style.display = "none";
+};
+document.getElementById("tabAdmin").onclick = ()=>{
+  document.getElementById("tabAdmin").classList.add("active");
+  document.getElementById("tabStaff").classList.remove("active");
+  document.getElementById("viewStaff").style.display = "none";
+  document.getElementById("viewAdmin").style.display = "";
+};
+
+renderStaff();
+renderAdmin();
+</script>
+</body>
+</html>
